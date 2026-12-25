@@ -43,7 +43,7 @@ is one JSON object:
 
 ```json
 {
-  "refresh_token": "M.C509_example-refresh-token",
+  "refresh_token": "refresh-token-from-sign-in",
   "email": "user@example.com",
   "object_id": "00000000-0000-0000-0000-000000000000",
   "tenant_id": "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa"
@@ -62,7 +62,7 @@ to magpie's `plugin-auth.json`:
 {
   "m365-copilot": {
     "type": "api",
-    "key": "{\"refresh_token\":\"M.C509_example-refresh-token\",\"email\":\"user@example.com\",\"object_id\":\"00000000-0000-0000-0000-000000000000\",\"tenant_id\":\"84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa\"}",
+    "key": "{\"refresh_token\":\"refresh-token-from-sign-in\",\"email\":\"user@example.com\",\"object_id\":\"00000000-0000-0000-0000-000000000000\",\"tenant_id\":\"84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa\"}",
     "accountId": "00000000-0000-0000-0000-000000000000",
     "metadata": {
       "email": "user@example.com",
