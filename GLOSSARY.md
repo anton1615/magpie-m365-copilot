@@ -44,3 +44,13 @@
 - **IAF / transcript mode** — This plugin's translation of an OpenAI message
   list into one Copilot user message, sent in a fresh conversation because the
   OpenAI contract is stateless.
+- **OAuth record** — magpie's stored sign-in shape for a token that expires and
+  renews: `{type: "oauth", access, refresh, expires}` plus the plugin's `key`
+  bundle and `metadata`. `expires` is epoch milliseconds.
+- **auth.refresh** — magpie's renewal hook. The plugin exchanges `refresh` at
+  Microsoft's token endpoint and returns the new `access`, `refresh`, `expires`
+  and `key` fields; magpie saves them under the per-account renewal lock.
+- **refreshLead** — how long before `expires` magpie renews the sign-in; this
+  plugin uses 10 minutes.
+- **rotating** — the vendor spends a refresh token once per exchange; magpie
+  never copies such a sign-in to another computer and serializes renewal.

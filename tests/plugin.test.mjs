@@ -4,7 +4,6 @@ import {
   buildChatRequest,
   buildChatUrl,
   createAnswerAccumulator,
-  createTokenStore,
   resultError,
   usageWindows,
 } from "../src/api.mjs"
@@ -134,21 +133,25 @@ function makeWs(framesFor) {
   }
 }
 
-function makePlugin({ fetch, frames, uploadStatus } = {}) {
-  const persisted = []
-  let stored = { type: "api", key: JSON.stringify(BUNDLE), accountId: BUNDLE.object_id, metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id } }
-  const client = {
-    auth: {
-      async set({ path, body }) {
-        persisted.push({ path, body })
-        stored = body
-      },
-    },
+function oauthRecord(overrides = {}) {
+  return {
+    type: "oauth",
+    access: "at-stored",
+    refresh: "rt-1",
+    expires: Date.now() + 3600_000,
+    key: JSON.stringify(BUNDLE),
+    accountId: BUNDLE.object_id,
+    metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id },
+    ...overrides,
   }
+}
+
+function makePlugin({ fetch, frames, uploadStatus, stored } = {}) {
+  const record = stored ?? oauthRecord()
   const mock = fetch ?? makeFetch()
   const Plugin = makeWs(frames ?? chatFrames())
-  const plugin = createPlugin({ client, fetchImpl: mock.fetchImpl, WebSocketImpl: Plugin })
-  return { plugin, persisted, fetch: mock, ws: Plugin, getAuth: async () => stored }
+  const plugin = createPlugin({ fetchImpl: mock.fetchImpl, WebSocketImpl: Plugin })
+  return { plugin, fetch: mock, ws: Plugin, getAuth: async () => record }
 }
 
 async function callChat(plugin, getAuth, body) {
@@ -315,120 +318,14 @@ describe("chat protocol", () => {
     expect(out.contentOrigin).toBe("DeepLeo")
   })
 
-  test("token store retries failed rotation writeback on later get calls", async () => {
-    let refreshCalls = 0
-    const persistCalls = []
-    const warns = []
-    const originalWarn = console.warn
-    console.warn = (...args) => warns.push(args.join(" "))
-    try {
-      const fetchImpl = async () => {
-        refreshCalls += 1
-        return json({ access_token: "at-1", refresh_token: "rt-2", expires_in: 28800 })
-      }
-      const store = createTokenStore({ fetchImpl })
-      const creds = { refresh_token: "rt-1", email: "e@example.test", oid: "oid-1", tenant: "tenant-1" }
-      let mode = "throw"
-      const onRotate = async (updated) => {
-        persistCalls.push(updated.refresh_token)
-        if (mode === "throw") throw new Error("plugin-auth busy")
-        if (mode === "false") return false
-        return true
-      }
-      expect(await store.get(creds, { onRotate })).toBe("at-1")
-      expect(refreshCalls).toBe(1)
-      expect(persistCalls).toEqual(["rt-2"])
-      mode = "false"
-      expect(await store.get(creds, { onRotate })).toBe("at-1")
-      expect(refreshCalls).toBe(1)
-      expect(persistCalls).toEqual(["rt-2", "rt-2"])
-      expect(warns).toHaveLength(1)
-      mode = "true"
-      expect(await store.get(creds, { onRotate })).toBe("at-1")
-      expect(refreshCalls).toBe(1)
-      expect(persistCalls).toEqual(["rt-2", "rt-2", "rt-2"])
-      expect(await store.get(creds, { onRotate })).toBe("at-1")
-      expect(persistCalls).toEqual(["rt-2", "rt-2", "rt-2"])
-      expect(warns).toHaveLength(1)
-    } finally {
-      console.warn = originalWarn
-    }
-  })
-
-  test("token store single-flights concurrent writeback retries", async () => {
-    let refreshCalls = 0
-    let persistCalls = 0
-    const fetchImpl = async () => {
-      refreshCalls += 1
-      return json({ access_token: "at-1", refresh_token: "rt-2", expires_in: 28800 })
-    }
-    const store = createTokenStore({ fetchImpl })
-    const creds = { refresh_token: "rt-1", email: "e@example.test", oid: "oid-1", tenant: "tenant-1" }
-    let mode = "fail"
-    let release
-    let gate = new Promise((resolve) => {
-      release = resolve
+  test("credsOf prefers the OAuth record's refresh field over a stale key bundle", () => {
+    const stale = JSON.stringify({ ...BUNDLE, refresh_token: "rt-spent" })
+    expect(credsOf(oauthRecord({ refresh: "rt-current", key: stale }))).toEqual({
+      refresh_token: "rt-current",
+      email: BUNDLE.email,
+      oid: BUNDLE.object_id,
+      tenant: BUNDLE.tenant_id,
     })
-    const onRotate = async () => {
-      persistCalls += 1
-      if (mode === "fail") return false
-      await gate
-      return true
-    }
-    expect(await store.get(creds, { onRotate })).toBe("at-1")
-    expect(persistCalls).toBe(1)
-    mode = "hang"
-    gate = new Promise((resolve) => {
-      release = resolve
-    })
-    const p1 = store.get(creds, { onRotate })
-    const p2 = store.get(creds, { onRotate })
-    const p3 = store.get(creds, { onRotate })
-    await Promise.resolve()
-    expect(persistCalls).toBe(2)
-    release()
-    expect(await Promise.all([p1, p2, p3])).toEqual(["at-1", "at-1", "at-1"])
-    expect(persistCalls).toBe(2)
-    expect(refreshCalls).toBe(1)
-  })
-
-  test("token store writes the newest refresh token when rotation happens during writeback", async () => {
-    const fetchImpl = async () => {
-      // First exchange returns rt-2, second returns rt-3.
-      const next = fetchImpl.calls === 0 ? "rt-2" : "rt-3"
-      fetchImpl.calls += 1
-      return json({ access_token: `at-${fetchImpl.calls}`, refresh_token: next, expires_in: 28800 })
-    }
-    fetchImpl.calls = 0
-    const store = createTokenStore({ fetchImpl })
-    const creds = { refresh_token: "rt-1", email: "e@example.test", oid: "oid-1", tenant: "tenant-1" }
-    let mode = "fail"
-    const writes = []
-    let releaseGate
-    const gate = new Promise((resolve) => {
-      releaseGate = resolve
-    })
-    const onRotate = async (updated) => {
-      writes.push(updated.refresh_token)
-      if (mode === "fail") return false
-      if (updated.refresh_token === "rt-2") await gate
-      return true
-    }
-    expect(await store.get(creds, { onRotate })).toBe("at-1")
-    expect(writes).toEqual(["rt-2"])
-    mode = "slow"
-    const fastPath = store.get(creds, { onRotate })
-    await Promise.resolve()
-    expect(writes).toEqual(["rt-2", "rt-2"])
-    const forced = store.get(creds, { force: true, onRotate })
-    await Promise.resolve()
-    releaseGate()
-    expect(await fastPath).toBe("at-2")
-    expect(await forced).toBe("at-2")
-    expect(writes).toEqual(["rt-2", "rt-2", "rt-3"])
-    expect(creds.refresh_token).toBe("rt-3")
-    expect(await store.get(creds, { onRotate })).toBe("at-2")
-    expect(writes).toEqual(["rt-2", "rt-2", "rt-3"])
   })
 
   test("answer accumulator falls back to the final item when no update was streamed", () => {
@@ -497,6 +394,9 @@ describe("plugin", () => {
     expect(result.type).toBe("success")
     expect(result.accountId).toBe(BUNDLE.object_id)
     expect(result.metadata).toEqual({ email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id })
+    expect(result.access).toBe("access-1")
+    expect(result.refresh).toBe("rt-2")
+    expect(result.expires).toBeGreaterThan(Date.now())
     expect(JSON.parse(result.key)).toEqual({ ...BUNDLE, refresh_token: "rt-2" })
     const tokenCall = fetch.calls.find((c) => c.url.includes("/oauth2/v2.0/token"))
     expect(tokenCall.url).toContain("brk_client_id=4765445b-32c6-49b0-83e6-1d93765276ca")
@@ -512,7 +412,7 @@ describe("plugin", () => {
     expect(result.type).toBe("failed")
   })
 
-  test("non-streaming chat uploads the image, streams via SignalR internally, rotates the token, and returns OpenAI JSON", async () => {
+  test("non-streaming chat uploads the image, streams via SignalR internally with the stored access token, and returns OpenAI JSON", async () => {
     const { plugin, getAuth, fetch, ws } = makePlugin()
     const response = await callChat(plugin, getAuth, {
       model: "auto",
@@ -533,8 +433,10 @@ describe("plugin", () => {
     expect(body.choices[0].message).toEqual({ role: "assistant", content: "BANANA" })
     expect(body.choices[0].finish_reason).toBe("stop")
 
+    expect(fetch.calls.some((c) => c.url.includes("/oauth2/v2.0/token"))).toBe(false)
     const uploadCall = fetch.calls.find((c) => c.url.includes("/UploadFile"))
     expect(uploadCall).toBeTruthy()
+    expect(uploadCall.init.headers.authorization).toBe("Bearer at-stored")
     expect(uploadCall.init.body.get("scenario")).toBe("UploadImage")
     expect(uploadCall.init.body.get("FileBase64")).toBe(PNG)
     expect(uploadCall.init.body.get("optionsSets")).toBe("cwcgptvsan")
@@ -595,109 +497,81 @@ describe("plugin", () => {
     expect(text.trim().endsWith("data: [DONE]")).toBe(true)
   })
 
-  test("token rotation is persisted through client.auth.set", async () => {
-    const { plugin, getAuth, persisted } = makePlugin()
-    const response = await callChat(plugin, getAuth, {
-      model: "auto",
-      messages: [{ role: "user", content: "hi" }],
+  test("auth.refresh rotates the refresh token and returns fields magpie saves", async () => {
+    const { plugin, fetch } = makePlugin()
+    const result = await plugin.auth.refresh(oauthRecord())
+    expect(result).toMatchObject({
+      access: "access-1",
+      refresh: "rt-2",
+      accountId: BUNDLE.object_id,
+      metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id },
     })
-    expect(response.status).toBe(200)
-    expect(persisted).toHaveLength(1)
-    expect(persisted[0].path).toEqual({ id: "m365-copilot" })
-    expect(JSON.parse(persisted[0].body.key)).toEqual({ ...BUNDLE, refresh_token: "rt-2" })
-    expect(persisted[0].body.metadata).toMatchObject({ email: BUNDLE.email, oid: BUNDLE.object_id })
+    expect(result.expires).toBeGreaterThan(Date.now())
+    expect(JSON.parse(result.key)).toEqual({ ...BUNDLE, refresh_token: "rt-2" })
+    const tokenCall = fetch.calls.find((c) => c.url.includes("/oauth2/v2.0/token"))
+    expect(tokenCall.url).toContain("brk_client_id=4765445b-32c6-49b0-83e6-1d93765276ca")
+    expect(String(tokenCall.init.body)).toContain("refresh_token=rt-1")
   })
 
-  test("rotation writeback keeps separate accounts' entries isolated", async () => {
+  test("auth.refresh marks a refused sign-in expired", async () => {
+    const fetchImpl = async () =>
+      json({ error: "invalid_grant", error_description: "AADSTS70000: refresh token has been revoked" }, 400)
+    const plugin = createPlugin({ fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
+    await expect(plugin.auth.refresh(oauthRecord())).rejects.toMatchObject({ status: 401, signIn: "expired" })
+  })
+
+  test("separate oauth accounts use their own stored access tokens", async () => {
     const OTHER = {
       ...BUNDLE,
       refresh_token: "rt-b",
       email: "second@example.test",
       object_id: "00000000-0000-0000-0000-000000000002",
     }
-    const store = {
-      "m365-copilot": {
-        type: "api",
-        key: JSON.stringify(BUNDLE),
-        accountId: BUNDLE.object_id,
-        metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id },
-      },
-      "m365-copilot#b": {
-        type: "api",
-        key: JSON.stringify(OTHER),
-        accountId: OTHER.object_id,
-        metadata: { email: OTHER.email, oid: OTHER.object_id, tenant: OTHER.tenant_id },
-      },
-    }
-    let activeSlot = "m365-copilot"
-    const fetchImpl = async (input, init = {}) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-      if (url.includes("/oauth2/v2.0/token")) {
-        const rt = new URLSearchParams(String(init.body)).get("refresh_token")
-        return json({ access_token: `at-${rt}`, refresh_token: `${rt}-rot`, expires_in: 28800 })
-      }
-      throw new Error(`unexpected fetch ${url}`)
-    }
-    const client = {
-      auth: {
-        async set({ body }) {
-          store[activeSlot] = body
-        },
-      },
-    }
-    const plugin = createPlugin({ client, fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
-    const getAuth = async () => store[activeSlot]
-
-    activeSlot = "m365-copilot"
-    let response = await callChat(plugin, getAuth, {
+    const fetchA = makeFetch()
+    const wsA = makeWs(chatFrames())
+    const pluginA = createPlugin({ fetchImpl: fetchA.fetchImpl, WebSocketImpl: wsA })
+    let response = await callChat(pluginA, async () => oauthRecord(), {
       model: "auto",
       messages: [{ role: "user", content: "hi A" }],
     })
     expect(response.status).toBe(200)
-    expect(JSON.parse(store["m365-copilot"].key).refresh_token).toBe("rt-1-rot")
-    expect(JSON.parse(store["m365-copilot#b"].key).refresh_token).toBe("rt-b")
+    expect(fetchA.calls.some((c) => c.url.includes("/oauth2/v2.0/token"))).toBe(false)
+    expect(wsA.last.url).toContain("access_token=at-stored")
 
-    activeSlot = "m365-copilot#b"
-    response = await callChat(plugin, getAuth, {
-      model: "auto",
-      messages: [{ role: "user", content: "hi B" }],
-    })
+    const fetchB = makeFetch()
+    const wsB = makeWs(chatFrames())
+    const pluginB = createPlugin({ fetchImpl: fetchB.fetchImpl, WebSocketImpl: wsB })
+    response = await callChat(
+      pluginB,
+      async () => oauthRecord({ access: "at-other", refresh: "rt-b", key: JSON.stringify(OTHER), accountId: OTHER.object_id, metadata: { email: OTHER.email, oid: OTHER.object_id, tenant: OTHER.tenant_id } }),
+      { model: "auto", messages: [{ role: "user", content: "hi B" }] },
+    )
     expect(response.status).toBe(200)
-    expect(JSON.parse(store["m365-copilot"].key).refresh_token).toBe("rt-1-rot")
-    expect(JSON.parse(store["m365-copilot#b"].key).refresh_token).toBe("rt-b-rot")
+    expect(fetchB.calls.some((c) => c.url.includes("/oauth2/v2.0/token"))).toBe(false)
+    expect(wsB.last.url).toContain("access_token=at-other")
   })
 
-  test("rotation writeback is skipped when the active account scope changed", async () => {
-    const OTHER = {
-      ...BUNDLE,
-      refresh_token: "rt-other",
-      email: "other@example.test",
-      object_id: "00000000-0000-0000-0000-000000000003",
-    }
-    const written = []
-    let calls = 0
-    const getAuth = async () => {
-      calls += 1
-      if (calls === 1) {
-        return { type: "api", key: JSON.stringify(BUNDLE), accountId: BUNDLE.object_id, metadata: { email: BUNDLE.email, oid: BUNDLE.object_id } }
-      }
-      return { type: "api", key: JSON.stringify(OTHER), accountId: OTHER.object_id, metadata: { email: OTHER.email, oid: OTHER.object_id } }
-    }
-    const client = {
-      auth: {
-        async set(entry) {
-          written.push(entry)
-        },
-      },
-    }
-    const { fetchImpl } = makeFetch()
-    const plugin = createPlugin({ client, fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
-    const response = await callChat(plugin, getAuth, {
+  test("a legacy api record without access asks to sign in again", async () => {
+    const legacy = { type: "api", key: JSON.stringify(BUNDLE), accountId: BUNDLE.object_id, metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id } }
+    const { plugin, fetch } = makePlugin({ stored: legacy })
+    const response = await callChat(plugin, async () => legacy, {
       model: "auto",
       messages: [{ role: "user", content: "hi" }],
     })
-    expect(response.status).toBe(200)
-    expect(written).toHaveLength(0)
+    expect(response.status).toBe(401)
+    expect(response.headers.get("x-magpie-sign-in")).toBe("expired")
+    expect(fetch.calls).toHaveLength(0)
+  })
+
+  test("an upstream 401 leaves the sign-in for magpie to renew rather than marking it expired", async () => {
+    const fetchImpl = async () => new Response("unauthorized", { status: 401 })
+    const plugin = createPlugin({ fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
+    const response = await callChat(plugin, async () => oauthRecord(), {
+      model: "auto",
+      messages: [{ role: "user", content: [{ type: "text", text: "describe" }, { type: "image_url", image_url: PNG }] }],
+    })
+    expect(response.status).toBe(401)
+    expect(response.headers.get("x-magpie-sign-in")).toBeNull()
   })
 
   test("multi-message requests flatten into one transcript and reject unknown models", async () => {

@@ -188,121 +188,6 @@ export async function exchangeRefreshToken(refreshToken, { fetchImpl = globalThi
   }
 }
 
-// createTokenStore caches one substrate access token per account, dedupes
-// concurrent refreshes (a rotated refresh token is single-use), and reports
-// each rotation so the caller can persist the new refresh token.
-export function createTokenStore({ fetchImpl = globalThis.fetch } = {}) {
-  const entries = new Map()
-  const entryOf = (creds) => {
-    const key = `${creds.oid}|${creds.tenant}`
-    let entry = entries.get(key)
-    if (!entry) {
-      entry = {
-        refreshToken: creds.refresh_token,
-        accessToken: "",
-        expiresAt: 0,
-        pending: null,
-        unpersisted: false,
-        warnedUnpersisted: false,
-        onRotate: null,
-        persistPromise: null,
-      }
-      entries.set(key, entry)
-    }
-    return entry
-  }
-  const warnOnce = (entry, message) => {
-    if (entry.warnedUnpersisted) return
-    entry.warnedUnpersisted = true
-    console.warn?.(message)
-  }
-  const persistLoop = (entry, creds, onRotate) => {
-    const promise = (async () => {
-      while (entry.unpersisted) {
-        const rtAtStart = entry.refreshToken
-        const callback = onRotate ?? entry.onRotate
-        if (typeof callback !== "function") {
-          warnOnce(entry, "m365-copilot: refresh token rotated but no writeback callback is available; will retry on next request")
-          return false
-        }
-        entry.onRotate = callback
-        try {
-          const result = await callback({ ...creds, refresh_token: rtAtStart })
-          if (result === false) {
-            warnOnce(entry, "m365-copilot: refresh token writeback was skipped; will retry on next request")
-            return false
-          }
-        } catch (error) {
-          warnOnce(entry, `m365-copilot: refresh token writeback failed (${error?.message ?? error}); will retry on next request`)
-          return false
-        }
-        // A newer rotation may have happened while the write was in flight;
-        // keep looping until the latest refresh token is the one persisted.
-        if (entry.refreshToken !== rtAtStart) continue
-        entry.unpersisted = false
-        entry.warnedUnpersisted = false
-        return true
-      }
-      return true
-    })()
-    const wrapped = promise.finally(() => {
-      if (entry.persistPromise === wrapped) entry.persistPromise = null
-    })
-    entry.persistPromise = wrapped
-    return wrapped
-  }
-  const tryPersist = async (entry, creds, onRotate) => {
-    // Single-flight per account: concurrent fast-path callers share one write.
-    while (entry.persistPromise) await entry.persistPromise
-    if (!entry.unpersisted) return true
-    return persistLoop(entry, creds, onRotate)
-  }
-  return {
-    peek(creds) {
-      return entries.get(`${creds.oid}|${creds.tenant}`) ?? null
-    },
-    forget(creds) {
-      entries.delete(`${creds.oid}|${creds.tenant}`)
-    },
-    seed(creds, { accessToken, expiresAt, refreshToken } = {}) {
-      const entry = entryOf(creds)
-      if (refreshToken) entry.refreshToken = refreshToken
-      if (accessToken) {
-        entry.accessToken = accessToken
-        entry.expiresAt = expiresAt ?? Date.now() + 3600_000
-      }
-    },
-    async get(creds, { force = false, onRotate } = {}) {
-      const entry = entryOf(creds)
-      if (typeof onRotate === "function") entry.onRotate = onRotate
-      if (!force && entry.accessToken && entry.expiresAt - 300_000 > Date.now()) {
-        if (entry.unpersisted) await tryPersist(entry, creds, onRotate)
-        return entry.accessToken
-      }
-      if (entry.pending) return entry.pending
-      // Prefer the last rotated token over a stale copy from the auth store.
-      const rt = entry.refreshToken || creds.refresh_token
-      entry.pending = (async () => {
-        const fresh = await exchangeRefreshToken(rt, { fetchImpl })
-        entry.accessToken = fresh.accessToken
-        entry.expiresAt = fresh.expiresAt
-        const rotated = fresh.refreshToken !== rt
-        entry.refreshToken = fresh.refreshToken
-        if (rotated || fresh.refreshToken !== creds.refresh_token) {
-          creds.refresh_token = fresh.refreshToken
-          entry.unpersisted = true
-          entry.warnedUnpersisted = false
-          await tryPersist(entry, creds, onRotate)
-        }
-        return fresh.accessToken
-      })().finally(() => {
-        entry.pending = null
-      })
-      return entry.pending
-    },
-  }
-}
-
 // ---- image upload --------------------------------------------------------
 
 function fileExtOf(fileName, mime) {
@@ -341,7 +226,7 @@ export async function uploadImage(
     throw new CopilotError("Copilot rejected the image (content filter, HTTP 417)", { status: 400, code: "image_rai" })
   }
   if (res.status === 401 || res.status === 403) {
-    throw new CopilotError(`UploadFile refused the sign-in (HTTP ${res.status})`, { status: 401, code: "upload_auth", signIn: "expired" })
+    throw new CopilotError(`UploadFile refused the sign-in (HTTP ${res.status})`, { status: 401, code: "upload_auth" })
   }
   if (!res.ok) {
     const text = (await res.text().catch(() => "")).slice(0, 240)

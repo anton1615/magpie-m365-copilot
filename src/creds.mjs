@@ -66,7 +66,9 @@ export function credsOf(auth) {
   if (!auth || typeof auth !== "object") return null
   const bundle = parseBundle(auth.key ?? auth.bundle ?? auth)
   const meta = auth.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
-  const refresh_token = clean(bundle.refresh_token ?? auth.refresh)
+  // An OAuth record's own refresh field is the one magpie renews and saves;
+  // a legacy bundle left in key can hold an already-spent token.
+  const refresh_token = clean(auth.refresh) || clean(bundle.refresh_token)
   const email = clean(bundle.email || meta.email || auth.email)
   const oid = clean(bundle.object_id || meta.oid || meta.objectId || auth.accountId)
   const tenant = clean(bundle.tenant_id || meta.tenant || meta.tenantId) || DEFAULT_SUBSTRATE_TENANT
