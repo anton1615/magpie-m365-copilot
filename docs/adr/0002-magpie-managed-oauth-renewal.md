@@ -51,3 +51,9 @@ kept`) by the host.
   refreshed before the loader runs.
 - Existing `type: "api"` records require re-import (or a one-time rewrite to an
   OAuth record with `access`, `expires` and `refresh`).
+- `scripts/migrate-oauth.mjs` performs that rewrite safely: run it only after
+  the new plugin is installed and reloaded (the old in-memory plugin must not
+  exchange tokens), back up `plugin-auth.json` first, and process one account
+  at a time, atomically writing each rotated token before exchanging the next.
+  A token is single-use, so a batch exchange followed by one write would lose
+  every token if interrupted.
