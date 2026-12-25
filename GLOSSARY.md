@@ -1,0 +1,46 @@
+# Glossary
+
+- **bundle** — The four-field sign-in record `{refresh_token, email, object_id,
+  tenant_id}`. Stored as the magpie auth `key` (JSON string) and metadata. The
+  refresh token rotates on every exchange.
+- **broker exchange** — The Microsoft token request with `brk_client_id` /
+  `brk_redirect_uri` query parameters and `Origin: https://copilot.com`. Using
+  the plain SPA request without these parameters and the Origin header fails or
+  returns a token the ChatHub rejects.
+- **substrate** — `substrate.office.com`, the M365 Copilot backend. Consumer
+  accounts use substrate tenant `84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa`
+  (`substrateTenantId` in the page hydration); the AAD/consumer tenant is
+  `9188040d-6c67-4c5b-b112-36a304b66dad` and is used for the token endpoint.
+- **object_id** — The substrate account id used in the ChatHub path and in
+  `X-AnchorMailbox`/`XRoutingParameterSessionKey`.
+- **Chathub** — `wss://substrate.office.com/m365Copilot/Chathub/<object_id>@<tenant>`,
+  a SignalR JSON hub. Chat is a stream invocation `target: "chat"`; answers are
+  `update` invocations plus one final stream item (`result.value`).
+- **writeAtCursor** — A delta field on an `update` argument that appends text
+  to the current `adaptiveCards[0].body[0].text` answer. Combined with the
+  initial answer message chunk it gives token-level streaming before the final
+  full-message update.
+- **tone** — The top-level chat request field selecting the Copilot routing
+  mode. The web client sends explicit values for all three consumer modes:
+  `Magic` (Auto), `Chat` (Quick response), `Reasoning` (Think deeper); the
+  plugin's model ids `auto`/`quick`/`thinking` send those same strings. The
+  server accepts them, but quota counters and a simple puzzle showed no
+  measurable separation, so they are treated as the UI's routing modes, not
+  proven distinct backend models.
+- **contentOrigin** — A server-side routing label on answer messages (earlier
+  tone-less capture: `DeepLeo`). Server-side logging showed live
+  Magic/Chat/Reasoning turns all returned `DeepLeo`, so it did not distinguish
+  modes; `runChat` keeps it in its internal result for probes, not in the API
+  surface.
+- **CostQuota** — The free consumer account's daily usage budget returned by
+  `/m365Copilot/UsageStatus` (`meteredResource: "CostQuota"`, 50/day). Also
+  `TotalTurnUsage` (50/day) and `ReasoningModelTurnUsage` (10/day).
+- **UploadFile** — `POST /m365Copilot/UploadFile`, multipart (`scenario`,
+  `conversationId`, `FileBase64`, `optionsSets=cwcgptvsan`, `FileName`),
+  returning `docId`. Images are then referenced by `message.imageUrl` and
+  `message.messageAnnotations` (`messageAnnotationType: "ImageFile"`).
+- **sidecar mailbox** — A second mailbox that receives the Microsoft one-time
+  login code when you onboard an account.
+- **IAF / transcript mode** — This plugin's translation of an OpenAI message
+  list into one Copilot user message, sent in a fresh conversation because the
+  OpenAI contract is stateless.

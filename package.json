@@ -1,0 +1,26 @@
+{
+  "name": "magpie-m365-copilot",
+  "version": "0.1.0",
+  "description": "Microsoft 365 Copilot (consumer copilot.com) provider plugin for magpie with text and image input",
+  "type": "module",
+  "main": "./index.mjs",
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "microsoft-365",
+    "copilot",
+    "openai-compatible",
+    "ai-provider",
+    "llm",
+    "multimodal"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anton1615/magpie-m365-copilot.git"
+  },
+  "homepage": "https://github.com/anton1615/magpie-m365-copilot#readme",
+  "license": "MIT"
+}
