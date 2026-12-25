@@ -5,11 +5,85 @@ import {
   buildChatUrl,
   createAnswerAccumulator,
   resultError,
+  runChatRequest,
   usageWindows,
 } from "../src/api.mjs"
 import { bundleKey, credsOf, parseBundle } from "../src/creds.mjs"
 import { flattenMessages, resolveImage } from "../src/prompt.mjs"
 import { CHAT_BASE, NPM, modelRows } from "../src/models.mjs"
+
+function timedWebSocket(script) {
+  return class TimedWebSocket {
+    static last = null
+    constructor(url) {
+      this.url = url
+      this.closed = false
+      this.timers = new Set()
+      this.sent = []
+      TimedWebSocket.last = this
+      script(this)
+      queueMicrotask(() => {
+        if (!this.closed) this.onopen?.({})
+      })
+    }
+    later(ms, fn) {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer)
+        if (!this.closed) fn()
+      }, ms)
+      this.timers.add(timer)
+    }
+    emit(message) {
+      if (!this.closed) this.onmessage?.({ data: `${JSON.stringify(message)}\x1e` })
+    }
+    send(data) {
+      this.sent.push(data)
+      for (const part of String(data).split("\x1e").filter(Boolean)) {
+        let msg
+        try {
+          msg = JSON.parse(part)
+        } catch {
+          continue
+        }
+        if (msg.protocol === "json") {
+          queueMicrotask(() => this.emit({}))
+        } else if (msg.type === 4 && msg.target === "chat") {
+          this.invocationId = msg.invocationId
+          this.onChat?.()
+        }
+      }
+    }
+    close() {
+      if (this.closed) return
+      this.closed = true
+      for (const timer of this.timers) clearTimeout(timer)
+      this.timers.clear()
+      this.onclose?.({ code: 1000 })
+    }
+  }
+}
+
+function finishChat(ws, text = "done") {
+  ws.emit({
+    type: 1,
+    target: "update",
+    arguments: [{ messages: [{ author: "bot", messageId: "a", text, contentOrigin: "DeepLeo" }] }],
+  })
+  ws.emit({
+    type: 2,
+    invocationId: ws.invocationId,
+    item: { result: { value: "Success", meteringInformation: [] }, messages: [{ author: "bot", messageId: "a", text }] },
+  })
+  ws.emit({ type: 3, invocationId: ws.invocationId, error: null })
+}
+
+function progressFrame() {
+  return {
+    type: 1,
+    target: "update",
+    arguments: [{ messages: [{ author: "bot", messageId: "p", messageType: "Progress", contentType: "EarlyProgress", text: "working" }] }],
+  }
+}
 
 const BUNDLE = {
   refresh_token: "rt-1",
@@ -628,5 +702,60 @@ describe("plugin", () => {
 
   test("default export shape is recognized by the host", () => {
     expect(M365CopilotPlugin).toBeTypeOf("function")
+  })
+})
+
+describe("chat turn timeouts", () => {
+  const creds = { oid: "00000000-0000-0000-0000-000000000001", tenant: "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa" }
+  const request = { conversationId: "00000000-0000-0000-0000-000000000002", requestId: "00000000-0000-0000-0000-000000000003" }
+  const run = (WebSocketImpl, timeouts) =>
+    runChatRequest({ creds, token: "at-stored", request, WebSocketImpl, timeouts })
+
+  test("a long turn stays alive while progress frames arrive", async () => {
+    const WebSocketImpl = timedWebSocket((ws) => {
+      ws.onChat = () => {
+        ws.later(30, () => ws.emit(progressFrame()))
+        ws.later(60, () => ws.emit(progressFrame()))
+        ws.later(90, () => ws.emit(progressFrame()))
+        ws.later(120, () => ws.emit(progressFrame()))
+        ws.later(150, () => finishChat(ws))
+      }
+    })
+    const started = Date.now()
+    const result = await run(WebSocketImpl, { idle: 60, max: 1000 })
+    expect(result.text).toBe("done")
+    expect(Date.now() - started).toBeGreaterThanOrEqual(140)
+  })
+
+  test("pings do not keep a silent turn alive", async () => {
+    const WebSocketImpl = timedWebSocket((ws) => {
+      ws.onChat = () => {
+        const ping = () => {
+          ws.emit({ type: 6 })
+          ws.later(15, ping)
+        }
+        ws.later(15, ping)
+      }
+    })
+    await expect(run(WebSocketImpl, { idle: 50, max: 1000 })).rejects.toMatchObject({
+      status: 504,
+      code: "turn_timeout",
+    })
+  })
+
+  test("trickling progress still hits the turn cap", async () => {
+    const WebSocketImpl = timedWebSocket((ws) => {
+      ws.onChat = () => {
+        const tick = () => {
+          ws.emit(progressFrame())
+          ws.later(15, tick)
+        }
+        ws.later(15, tick)
+      }
+    })
+    await expect(run(WebSocketImpl, { idle: 50, max: 100 })).rejects.toMatchObject({
+      status: 504,
+      code: "turn_timeout",
+    })
   })
 })

@@ -482,7 +482,11 @@ export async function runChatRequest({
     throw new CopilotError("This runtime has no WebSocket client", { status: 500, code: "no_websocket" })
   }
   const openTimeoutMs = timeouts.open ?? 15_000
-  const turnTimeoutMs = timeouts.turn ?? 180_000
+  // The upstream request asks for its ten-minute network timeout. A long
+  // Magic/Reasoning turn streams progress for minutes, so the shorter timer
+  // measures silence between frames, and the outer timer caps the turn.
+  const idleTimeoutMs = timeouts.idle ?? timeouts.turn ?? 180_000
+  const maxTurnMs = timeouts.max ?? Math.max(600_000, idleTimeoutMs)
   const url = buildChatUrl({ creds, token, conversationId: request.conversationId })
   const invocationId = randomUUID()
   const acc = createAnswerAccumulator(onDelta)
@@ -495,10 +499,12 @@ export async function runChatRequest({
     let item = null
     let ws
     let openTimer
+    let idleTimer
     let turnTimer
 
     const cleanup = () => {
       clearTimeout(openTimer)
+      clearTimeout(idleTimer)
       clearTimeout(turnTimer)
       signal?.removeEventListener?.("abort", onAbort)
       try {
@@ -543,14 +549,20 @@ export async function runChatRequest({
       fail(new CopilotError("Copilot WebSocket did not connect in time", { status: 504, code: "ws_open_timeout" }))
     }, openTimeoutMs)
 
+    const turnTimedOut = () =>
+      fail(new CopilotError("Copilot did not finish the turn in time", { status: 504, code: "turn_timeout" }))
+    const armIdle = () => {
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(turnTimedOut, idleTimeoutMs)
+    }
+
     ws.onopen = () => {
       opened = true
       openTimer && clearTimeout(openTimer)
       openTimer = undefined
       ws.send(JSON.stringify({ protocol: "json", version: 1 }) + RECORD_SEPARATOR)
-      turnTimer = setTimeout(() => {
-        fail(new CopilotError("Copilot did not finish the turn in time", { status: 504, code: "turn_timeout" }))
-      }, turnTimeoutMs)
+      armIdle()
+      turnTimer = setTimeout(turnTimedOut, maxTurnMs)
     }
 
     ws.onerror = (event) => {
@@ -580,6 +592,8 @@ export async function runChatRequest({
         } catch {
           continue
         }
+        // A SignalR ping keeps the socket warm, not the turn moving.
+        if (msg.type !== 6) armIdle()
         if (!handshake) {
           if (msg.type === undefined && Object.keys(msg).length === 0) {
             handshake = true

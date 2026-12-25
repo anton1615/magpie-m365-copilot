@@ -186,6 +186,9 @@ place.
   responses map to HTTP 400, 401, 403, 429, and 429. Quota exhaustion returns
   429 so magpie can rotate to another account. A `ChallengeProofRequired`
   response, which is the browser Turnstile gate, maps to HTTP 403.
+- **Turn timeouts.** A turn may keep streaming for up to 10 minutes. Three
+  minutes without a progress frame fails it as `turn_timeout`; SignalR pings do
+  not count as progress.
 - **Cancellation.** Aborting an in-flight request sends a `stop` invocation to
   the hub and closes the WebSocket.
 
