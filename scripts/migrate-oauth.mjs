@@ -7,7 +7,7 @@
 // entry (tmp + rename, mode 0600) before touching the next, so an interrupted
 // run never loses a token it already spent.
 //
-//   bun scripts/migrate-oauth.mjs /data/magpie-config/magpie/plugin-auth.json
+//   bun scripts/migrate-oauth.mjs /path/to/plugin-auth.json
 
 import fs from "node:fs"
 import path from "node:path"

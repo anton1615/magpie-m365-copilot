@@ -22,7 +22,14 @@ client. It needs no browser at request time.
 
 ## Install
 
-Copy this directory to the magpie host, then register it:
+Install straight from GitHub:
+
+```sh
+magpie plugin add github:anton1615/magpie-m365-copilot
+magpie plugin autoupdate github:anton1615/magpie-m365-copilot on
+```
+
+Or point magpie at a local checkout:
 
 ```sh
 magpie plugin add /path/to/magpie-m365-copilot
