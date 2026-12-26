@@ -46,12 +46,13 @@ function toolInstruction(specs, { required = false, forcedName = null } = {}) {
     JSON.stringify(definitions),
     "",
     "Tool-call rules:",
-    '- If a tool is needed, reply with ONLY one JSON object {"name":"<tool name>","arguments":{...}} and nothing else. Do not use markdown fences.',
+    '- Always reply with exactly one JSON object and nothing else. Do not use markdown fences or add text outside the JSON.',
+    '- To call one tool: {"name":"<tool name>","arguments":{...}}.',
+    "- To call multiple tools in the same turn: a JSON array of those objects.",
+    '- When no tool is needed: {"name":null,"content":"<your normal answer>"}.',
     "- arguments must be a JSON object matching that tool's parameters schema: include required fields, use correct JSON types, and do not add fields the schema does not define.",
-    "- If multiple tools are required in the same turn, reply with a JSON array of such objects.",
-    "- If no tool is needed, reply normally in plain text without a JSON tool object.",
     "- If a tool can answer the request, call it instead of saying you cannot access or verify the data.",
-    "- If the transcript already contains a tool result for a call, use that result and do not call that same tool again.",
+    '- If the transcript already contains a tool result for a call, answer with {"name":null,"content":"..."} using that result; do not call that same tool again.',
     "- Do not use built-in tools (web search, code interpreter, files) in place of these tool calls.",
   ]
   if (forcedName) lines.push(`- You must call the tool "${forcedName}" in this turn.`)
@@ -108,27 +109,8 @@ function parseArguments(value) {
   return args
 }
 
-// parseToolCalls returns normalized calls only when the whole reply is the
-// requested JSON object/array and every call names an allowed tool with an
-// object arguments value. Anything else is normal assistant text.
-export function parseToolCalls(text, names) {
-  const allowed = names instanceof Set ? names : new Set(names || [])
-  if (!allowed.size) return null
-  let cleaned = String(text ?? "").trim()
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(cleaned)
-  if (fenced) cleaned = fenced[1].trim()
-  if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) return null
-  let parsed
-  try {
-    parsed = JSON.parse(cleaned)
-  } catch {
-    return null
-  }
-  if (parsed && !Array.isArray(parsed) && typeof parsed === "object" && Array.isArray(parsed.tool_calls)) {
-    parsed = parsed.tool_calls
-  }
-  const items = Array.isArray(parsed) ? parsed : [parsed]
-  if (items.length === 0) return null
+function validateCalls(items, allowed) {
+  if (!Array.isArray(items) || items.length === 0) return null
   const calls = []
   for (const item of items) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null
@@ -140,6 +122,46 @@ export function parseToolCalls(text, names) {
     calls.push({ id: callId(), name, arguments: args })
   }
   return calls
+}
+
+// parseToolReply turns a tool-enabled reply into either tool calls or plain
+// assistant text. The model is asked to always return a JSON envelope:
+//   {"name":"tool","arguments":{...}} | [ {name,arguments}, ... ]
+//   {"name":null,"content":"answer"}
+// Invalid or unrecognized JSON falls back to the raw assistant text.
+export function parseToolReply(text, names) {
+  const allowed = names instanceof Set ? names : new Set(names || [])
+  if (!allowed.size) return { calls: [], text: String(text ?? "") }
+  const raw = String(text ?? "")
+  let cleaned = raw.trim()
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(cleaned)
+  if (fenced) cleaned = fenced[1].trim()
+  if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) return { calls: [], text: raw }
+  let parsed
+  try {
+    parsed = JSON.parse(cleaned)
+  } catch {
+    return { calls: [], text: raw }
+  }
+  if (Array.isArray(parsed)) {
+    const calls = validateCalls(parsed, allowed)
+    return calls ? { calls, text: "" } : { calls: [], text: raw }
+  }
+  if (!parsed || typeof parsed !== "object") return { calls: [], text: raw }
+  if (Array.isArray(parsed.tool_calls)) {
+    const calls = validateCalls(parsed.tool_calls, allowed)
+    return calls ? { calls, text: "" } : { calls: [], text: raw }
+  }
+  if ((parsed.name === null || parsed.name === undefined) && typeof parsed.content === "string") {
+    return { calls: [], text: parsed.content }
+  }
+  const calls = validateCalls([parsed], allowed)
+  return calls ? { calls, text: "" } : { calls: [], text: raw }
+}
+
+export function parseToolCalls(text, names) {
+  const reply = parseToolReply(text, names)
+  return reply.calls.length ? reply.calls : null
 }
 
 export function toOpenAIToolCalls(calls) {

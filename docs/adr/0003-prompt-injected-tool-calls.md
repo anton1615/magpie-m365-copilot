@@ -13,10 +13,12 @@ three routing modes, though the modes produced byte-identical results.
 - Tool definitions and rules are prepended to the flattened transcript as a
   `System:` block. `tool_choice: "none"` skips the block; `"required"` and a
   named function choice add an explicit requirement.
-- A model reply that is entirely one JSON object `{name, arguments}` or an
-  array of such objects, with every name in the allowed tool set and every
-  arguments value an object, becomes OpenAI `tool_calls` with
-  `finish_reason: "tool_calls"`. Anything else stays ordinary assistant text.
+- Tool-enabled replies use a strict JSON envelope: `{name, arguments}` (or an
+  array of them) calls tools; `{name: null, content}` carries a normal text
+  answer so the model always emits JSON while tools are present. Content
+  envelopes are unwrapped before returning to the OpenAI client.
+- Valid calls become OpenAI `tool_calls` with `finish_reason: "tool_calls"`.
+  Malformed JSON or unknown tool names fall back to ordinary assistant text.
 - Streaming requests with tools buffer the upstream turn, then emit
   `delta.tool_calls` chunks and `finish_reason: "tool_calls"`, or one content
   chunk and `finish_reason: "stop"` for a normal reply.

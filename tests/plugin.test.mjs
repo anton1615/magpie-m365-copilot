@@ -625,8 +625,9 @@ describe("plugin", () => {
       expect(prompt).toContain("User: Weather in Taipei?")
     })
 
-    test("plain assistant text with tools present stays content and finish_reason stop", async () => {
-      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer: "It is sunny." }) })
+    test("plain assistant text with tools present is unwrapped from the JSON envelope", async () => {
+      const answer = JSON.stringify({ name: null, content: "It is sunny." })
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer }) })
       const response = await callChat(plugin, getAuth, {
         model: "quick",
         messages: [{ role: "user", content: "Just say something." }],
@@ -636,6 +637,29 @@ describe("plugin", () => {
       expect(body.choices[0].finish_reason).toBe("stop")
       expect(body.choices[0].message).toEqual({ role: "assistant", content: "It is sunny." })
       expect(ws.last.chatRequest.message.text).toContain("get_weather")
+      expect(ws.last.chatRequest.message.text).toContain("Always reply with exactly one JSON object")
+    })
+
+    test("streaming assistant text with tools is unwrapped from the envelope", async () => {
+      const answer = JSON.stringify({ name: null, content: "Streaming text." })
+      const { plugin, getAuth } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        stream: true,
+        messages: [{ role: "user", content: "Say something." }],
+        tools: [weatherTool],
+      })
+      const text = await response.text()
+      let content = ""
+      let finish = null
+      for (const line of text.split("\n")) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") continue
+        const choice = JSON.parse(line.slice(6)).choices?.[0]
+        if (choice?.delta?.content) content += choice.delta.content
+        if (choice?.finish_reason) finish = choice.finish_reason
+      }
+      expect(content).toBe("Streaming text.")
+      expect(finish).toBe("stop")
     })
 
     test("tool_choice none omits the tool prompt entirely", async () => {
@@ -716,7 +740,8 @@ describe("plugin", () => {
     })
 
     test("tool results and prior tool calls are included in the transcript", async () => {
-      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer: "Sunny in Taipei." }) })
+      const answer = JSON.stringify({ name: null, content: "Sunny in Taipei." })
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer }) })
       const response = await callChat(plugin, getAuth, {
         model: "quick",
         messages: [

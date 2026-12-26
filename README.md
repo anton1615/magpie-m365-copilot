@@ -179,18 +179,22 @@ curl -s "$MAGPIE_URL/v1/chat/completions" \
 
 The plugin accepts OpenAI `tools` and `tool_choice` fields. ChatHub does not
 have a native tool-call frame, so the plugin injects the function schemas and a
-tool-call protocol into the prompt and asks the model to reply with one JSON
-object `{"name":"<tool>","arguments":{...}}` (or an array of them). A valid
-reply becomes OpenAI `tool_calls` with `finish_reason: "tool_calls"`; streaming
-requests emit `delta.tool_calls` chunks. Assistant `tool_calls` and `role:
-"tool"` results are included in the next request's transcript as
-`[tool_call ...]` and `Tool (call_id=...): ...`.
+strict JSON reply protocol into the prompt. The model replies with one JSON
+object: `{"name":"<tool>","arguments":{...}}` to call a tool, an array of those
+for multiple calls, or `{"name":null,"content":"<answer>"}` when no tool is
+needed. Tool calls become OpenAI `tool_calls` with `finish_reason:
+"tool_calls"`; content envelopes are unwrapped back to normal assistant text.
+Streaming requests emit `delta.tool_calls` chunks for calls and one content
+chunk for text. Assistant `tool_calls` and `role: "tool"` results are included
+in the next request's transcript as `[tool_call ...]` and `Tool
+(call_id=...): ...`.
 
 `tool_choice: "none"` omits the tool prompt. `"required"` and a named function
 choice are stated in the prompt. Tool replies are buffered before translation,
 so a tool-enabled request streams its answer only after the full upstream turn
-completes. If the model reply is not valid tool-call JSON naming an allowed
-tool, it is returned as ordinary assistant text with `finish_reason: "stop"`.
+completes. If the model emits malformed JSON or names a tool outside the
+allowed set, the text is returned as ordinary assistant text with
+`finish_reason: "stop"`.
 
 ## Behaviour and limits
 
