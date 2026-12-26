@@ -456,6 +456,7 @@ describe("plugin", () => {
       expect(rows[id].api.url).toBe(CHAT_BASE)
       expect(rows[id].modalities.input).toEqual(["text", "image"])
       expect(rows[id].capabilities.attachment).toBe(true)
+      expect(rows[id].limit).toEqual({ context: 200000, output: 8192 })
     }
     expect(rows.quick.reasoning).toBe(false)
     expect(rows.thinking.reasoning).toBe(true)

@@ -8,8 +8,11 @@
 export const NPM = "@ai-sdk/openai-compatible"
 export const CHAT_BASE = "https://m365-copilot.invalid/v1"
 export const DEFAULT_MODEL_ID = "auto"
-export const DEFAULT_CONTEXT = Number(process.env.M365_COPILOT_CONTEXT || 131072)
-export const DEFAULT_OUTPUT = Number(process.env.M365_COPILOT_OUTPUT || 32768)
+// Conservative defaults from black-box probes: a 1M-char prompt was processed
+// (~150K-250K tokens for prose), 5,000 numbered items completed inline and
+// 5,500 were refused. The upstream does not publish exact token limits.
+export const DEFAULT_CONTEXT = Number(process.env.M365_COPILOT_CONTEXT || 200000)
+export const DEFAULT_OUTPUT = Number(process.env.M365_COPILOT_OUTPUT || 8192)
 
 export const MODEL_NAMES = {
   auto: "Microsoft 365 Copilot (Auto)",

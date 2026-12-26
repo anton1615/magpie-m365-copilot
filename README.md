@@ -225,8 +225,8 @@ Check which account served a request with `magpie usage --csv` or
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `M365_COPILOT_CONTEXT` | `131072` | Context window reported in model metadata |
-| `M365_COPILOT_OUTPUT` | `32768` | Maximum output tokens reported in model metadata |
+| `M365_COPILOT_CONTEXT` | `200000` | Conservative context window reported in model metadata (black-box probe processed a 1M-char prompt) |
+| `M365_COPILOT_OUTPUT` | `8192` | Conservative output token limit reported in model metadata (black-box probe completed 5,000 numbered items; 5,500 refused) |
 
 ## Development
 
