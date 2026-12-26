@@ -50,6 +50,8 @@ function toolInstruction(specs, { required = false, forcedName = null } = {}) {
     "- arguments must be a JSON object matching that tool's parameters schema: include required fields, use correct JSON types, and do not add fields the schema does not define.",
     "- If multiple tools are required in the same turn, reply with a JSON array of such objects.",
     "- If no tool is needed, reply normally in plain text without a JSON tool object.",
+    "- If a tool can answer the request, call it instead of saying you cannot access or verify the data.",
+    "- If the transcript already contains a tool result for a call, use that result and do not call that same tool again.",
     "- Do not use built-in tools (web search, code interpreter, files) in place of these tool calls.",
   ]
   if (forcedName) lines.push(`- You must call the tool "${forcedName}" in this turn.`)

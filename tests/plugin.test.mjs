@@ -738,6 +738,7 @@ describe("plugin", () => {
       const prompt = ws.last.chatRequest.message.text
       expect(prompt).toContain('[tool_call id=call_1 name=get_weather arguments={"city":"Taipei"}]')
       expect(prompt).toContain('Tool (call_id=call_1): {"temp":22}')
+      expect(prompt).toContain("do not call that same tool again")
     })
 
     test("JSON naming an unknown tool stays normal assistant text", async () => {
