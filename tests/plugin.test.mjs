@@ -623,6 +623,50 @@ describe("plugin", () => {
       expect(prompt).toContain("get_weather")
       expect(prompt).toContain("Tool-call rules:")
       expect(prompt).toContain("User: Weather in Taipei?")
+      expect(prompt).toContain("Tool reminder for this reply")
+      expect(prompt.indexOf("Tool reminder for this reply")).toBeGreaterThan(
+        prompt.indexOf("User: Weather in Taipei?"),
+      )
+    })
+
+    test("advisor advise tool gets the delivery rule at the end of the transcript", async () => {
+      const adviseTool = {
+        type: "function",
+        function: {
+          name: "advise",
+          description: "Send one concrete piece of advice to the agent you are watching.",
+          parameters: {
+            type: "object",
+            properties: {
+              note: { type: "string" },
+              severity: { type: "string", enum: ["nit", "concern", "blocker"] },
+            },
+            required: ["note"],
+          },
+        },
+      }
+      const answer = JSON.stringify({
+        name: "advise",
+        arguments: { severity: "concern", note: "Do not delete the only backup." },
+      })
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [
+          { role: "system", content: "You are an advisor. Only tool calls are delivered." },
+          { role: "user", content: "### Session update\nagent deleted the only backup" },
+        ],
+        tools: [adviseTool],
+      })
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls[0].function.name).toBe("advise")
+      const prompt = ws.last.chatRequest.message.text
+      expect(prompt).toContain("plain text is not delivered in that mode")
+      expect(prompt).toContain("Available tools: advise.")
+      expect(prompt.indexOf("Tool reminder for this reply")).toBeGreaterThan(
+        prompt.indexOf("### Session update"),
+      )
     })
 
     test("plain assistant text with tools present is unwrapped from the JSON envelope", async () => {

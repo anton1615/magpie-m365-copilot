@@ -70,7 +70,7 @@ function toolCallText(tc) {
   return `[tool_call${id ? ` id=${id}` : ""}${name ? ` name=${name}` : ""} arguments=${args}]`
 }
 
-export function flattenMessages(messages, { toolInstruction = "" } = {}) {
+export function flattenMessages(messages, { toolInstruction = "", toolReminder = "" } = {}) {
   if (!Array.isArray(messages) || messages.length === 0) {
     throw new CopilotError("m365-copilot: no messages were sent", { status: 400, code: "bad_request" })
   }
@@ -98,7 +98,7 @@ export function flattenMessages(messages, { toolInstruction = "" } = {}) {
     fileName: img.fileName || `image-${i + 1}`,
   }))
 
-  if (!toolInstruction && parsed.length === 1 && parsed[0].role === "user" && !parsed[0].toolCalls.length) {
+  if (!toolInstruction && !toolReminder && parsed.length === 1 && parsed[0].role === "user" && !parsed[0].toolCalls.length) {
     const text = parsed[0].text
     return { text, images, hadHistory: false, promptChars: text.length }
   }
@@ -121,6 +121,9 @@ export function flattenMessages(messages, { toolInstruction = "" } = {}) {
       entry.role === "tool" && entry.toolCallId ? `Tool (call_id=${entry.toolCallId})` : roleLabel(entry.role)
     lines.push(`${label}: ${text}`)
   }
+  // Tool rules at both ends keep long transcripts from burying the output
+  // contract, especially for advisor/reviewer sessions.
+  if (toolReminder) lines.push(`System: ${toolReminder}`)
   const text = lines.join("\n\n")
   return { text, images, hadHistory: true, promptChars: text.length }
 }

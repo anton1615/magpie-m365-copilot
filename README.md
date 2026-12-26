@@ -196,6 +196,10 @@ completes. If the model emits malformed JSON or names a tool outside the
 allowed set, the text is returned as ordinary assistant text with
 `finish_reason: "stop"`.
 
+The tool rules are placed both before and after the flattened conversation.
+The closing reminder restates the JSON contract and requires tool calls for
+reporting/advise tools, since long advisor transcripts bury leading rules.
+
 ## Behaviour and limits
 
 - **Stateless transcript.** Every OpenAI request is flattened into one

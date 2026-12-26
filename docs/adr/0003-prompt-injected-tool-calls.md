@@ -11,8 +11,11 @@ three routing modes, though the modes produced byte-identical results.
 
 - The plugin accepts `tools` and `tool_choice` and normalizes function schemas.
 - Tool definitions and rules are prepended to the flattened transcript as a
-  `System:` block. `tool_choice: "none"` skips the block; `"required"` and a
-  named function choice add an explicit requirement.
+  `System:` block and restated as a compact `System: Tool reminder for this
+  reply` block after the transcript. The closing reminder preserves guideline
+  adherence in long advisor contexts and names tools that must be called to
+  deliver/report results. `tool_choice: "none"` skips both blocks;
+  `"required"` and a named function choice add an explicit requirement.
 - Tool-enabled replies use a strict JSON envelope: `{name, arguments}` (or an
   array of them) calls tools; `{name: null, content}` carries a normal text
   answer so the model always emits JSON while tools are present. Content

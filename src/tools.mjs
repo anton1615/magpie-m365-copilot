@@ -52,11 +52,26 @@ function toolInstruction(specs, { required = false, forcedName = null } = {}) {
     '- When no tool is needed: {"name":null,"content":"<your normal answer>"}.',
     "- arguments must be a JSON object matching that tool's parameters schema: include required fields, use correct JSON types, and do not add fields the schema does not define.",
     "- If a tool can answer the request, call it instead of saying you cannot access or verify the data.",
+    "- If the system or conversation instructions require reporting, notifying, or advising through a tool (for example `advise`), you MUST call that tool; plain text is not delivered in that mode.",
     '- If the transcript already contains a tool result for a call, answer with {"name":null,"content":"..."} using that result; do not call that same tool again.',
     "- Do not use built-in tools (web search, code interpreter, files) in place of these tool calls.",
   ]
   if (forcedName) lines.push(`- You must call the tool "${forcedName}" in this turn.`)
   else if (required) lines.push("- You must call at least one of the tools in this turn.")
+  return lines.join("\n")
+}
+
+function toolReminder(specs, { required = false, forcedName = null } = {}) {
+  const lines = [
+    "Tool reminder for this reply (highest priority):",
+    "- Reply with exactly one JSON object and nothing else.",
+    `- Available tools: ${specs.map((tool) => tool.name).join(", ")}.`,
+    '- Call a tool with {"name":"<tool>","arguments":{...}}; use an array for multiple calls.',
+    "- If the instructions require a tool call to deliver or report a result (for example `advise`), use that tool call; prose is not delivered.",
+    '- Only when no tool applies: {"name":null,"content":"<answer>"}.',
+  ]
+  if (forcedName) lines.push(`- Required tool: ${forcedName}.`)
+  else if (required) lines.push("- At least one tool call is required.")
   return lines.join("\n")
 }
 
@@ -70,23 +85,25 @@ export function resolveTools(tools, toolChoice) {
   let specs = [...byName.values()]
   const choice = choiceOf(toolChoice)
   if (!specs.length || choice.disabled) {
-    return { enabled: false, specs: [], names: new Set(), instruction: "", required: false, forcedName: null }
+    return { enabled: false, specs: [], names: new Set(), instruction: "", reminder: "", required: false, forcedName: null }
   }
   let forcedName = null
   if (choice.name) {
     const selected = byName.get(choice.name)
     if (!selected) {
-      return { enabled: false, specs: [], names: new Set(), instruction: "", required: false, forcedName: null }
+      return { enabled: false, specs: [], names: new Set(), instruction: "", reminder: "", required: false, forcedName: null }
     }
     forcedName = choice.name
     specs = [selected]
   }
+  const required = Boolean(choice.required)
   return {
     enabled: true,
     specs,
     names: new Set(specs.map((tool) => tool.name)),
-    instruction: toolInstruction(specs, { required: Boolean(choice.required), forcedName }),
-    required: Boolean(choice.required),
+    instruction: toolInstruction(specs, { required, forcedName }),
+    reminder: toolReminder(specs, { required, forcedName }),
+    required,
     forcedName,
   }
 }

@@ -217,6 +217,7 @@ export function createPlugin({
               const toolSetup = resolveTools(body?.tools, body?.tool_choice)
               const { text, images, promptChars } = flattenMessages(body?.messages, {
                 toolInstruction: toolSetup.instruction,
+                toolReminder: toolSetup.reminder,
               })
               const creds = { ...account.creds }
               const signal = request.signal
