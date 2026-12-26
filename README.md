@@ -11,7 +11,7 @@ client. It needs no browser at request time.
 - Display name: Microsoft 365 Copilot
 - Models: `m365-copilot/auto`, `m365-copilot/quick`, `m365-copilot/thinking`
 - Input: text and images
-- Output: text, including streaming
+- Output: text, including streaming and OpenAI tool calls
 
 ## Requirements
 
@@ -169,11 +169,28 @@ curl -s "$MAGPIE_URL/v1/chat/completions" \
   }'
 ```
 
-Each image is uploaded with `POST /m365Copilot/UploadFile`. The returned
-`docId` is attached to the chat message as `imageUrl` and an `ImageFile`
-annotation. Multiple images in one user message are supported. Images from
-earlier turns are not resent. The prompt shows `[image N omitted]` in their
-place.
+ Each image is uploaded with `POST /m365Copilot/UploadFile`. The returned
+ `docId` is attached to the chat message as `imageUrl` and an `ImageFile`
+ annotation. Multiple images in one user message are supported. Images from
+ earlier turns are not resent. The prompt shows `[image N omitted]` in their
+ place.
+
+### Tool calling
+
+The plugin accepts OpenAI `tools` and `tool_choice` fields. ChatHub does not
+have a native tool-call frame, so the plugin injects the function schemas and a
+tool-call protocol into the prompt and asks the model to reply with one JSON
+object `{"name":"<tool>","arguments":{...}}` (or an array of them). A valid
+reply becomes OpenAI `tool_calls` with `finish_reason: "tool_calls"`; streaming
+requests emit `delta.tool_calls` chunks. Assistant `tool_calls` and `role:
+"tool"` results are included in the next request's transcript as
+`[tool_call ...]` and `Tool (call_id=...): ...`.
+
+`tool_choice: "none"` omits the tool prompt. `"required"` and a named function
+choice are stated in the prompt. Tool replies are buffered before translation,
+so a tool-enabled request streams its answer only after the full upstream turn
+completes. If the model reply is not valid tool-call JSON naming an allowed
+tool, it is returned as ordinary assistant text with `finish_reason: "stop"`.
 
 ## Behaviour and limits
 
@@ -196,6 +213,9 @@ place.
 - **Turn timeouts.** A turn may keep streaming for up to 10 minutes. Three
   minutes without a progress frame fails it as `turn_timeout`; SignalR pings do
   not count as progress.
+- **Tool calls.** Schema injection is prompt-based, not upstream-native. The
+  plugin accepts one JSON object or a JSON array of tool calls; malformed or
+  unknown-tool JSON is treated as plain text.
 - **Cancellation.** Aborting an in-flight request sends a `stop` invocation to
   the hub and closes the WebSocket.
 

@@ -55,7 +55,22 @@ function roleLabel(role) {
   }
 }
 
-export function flattenMessages(messages) {
+function toolCallText(tc) {
+  const fn = tc?.function && typeof tc.function === "object" ? tc.function : tc
+  const id = clean(tc?.id)
+  const name = clean(fn?.name)
+  let args = fn?.arguments ?? fn?.args ?? fn?.input ?? {}
+  if (typeof args !== "string") {
+    try {
+      args = JSON.stringify(args ?? {})
+    } catch {
+      args = "{}"
+    }
+  }
+  return `[tool_call${id ? ` id=${id}` : ""}${name ? ` name=${name}` : ""} arguments=${args}]`
+}
+
+export function flattenMessages(messages, { toolInstruction = "" } = {}) {
   if (!Array.isArray(messages) || messages.length === 0) {
     throw new CopilotError("m365-copilot: no messages were sent", { status: 400, code: "bad_request" })
   }
@@ -71,7 +86,11 @@ export function flattenMessages(messages) {
   const parsed = messages.map((m) => {
     const role = String(m?.role || "user").toLowerCase()
     const parts = partsOf(m?.content)
-    return { role, text: parts.text, images: parts.images }
+    const toolCalls = Array.isArray(m?.tool_calls)
+      ? m.tool_calls.filter((tc) => tc && typeof tc === "object").map(toolCallText)
+      : []
+    const toolCallId = clean(m?.tool_call_id ?? m?.toolCallId)
+    return { role, text: parts.text, images: parts.images, toolCalls, toolCallId }
   })
 
   const images = parsed[lastUserIndex].images.map((img, i) => ({
@@ -79,12 +98,13 @@ export function flattenMessages(messages) {
     fileName: img.fileName || `image-${i + 1}`,
   }))
 
-  if (parsed.length === 1 && parsed[0].role === "user") {
+  if (!toolInstruction && parsed.length === 1 && parsed[0].role === "user" && !parsed[0].toolCalls.length) {
     const text = parsed[0].text
     return { text, images, hadHistory: false, promptChars: text.length }
   }
 
   const lines = []
+  if (toolInstruction) lines.push(`System: ${toolInstruction}`)
   for (let i = 0; i < parsed.length; i++) {
     const entry = parsed[i]
     let text = entry.text
@@ -92,8 +112,14 @@ export function flattenMessages(messages) {
       const marker = entry.images.map((_, n) => `[image ${n + 1} omitted]`).join(" ")
       text = text ? `${text}\n${marker}` : marker
     }
+    if (entry.toolCalls.length) {
+      const callLines = entry.toolCalls.join("\n")
+      text = text ? `${text}\n${callLines}` : callLines
+    }
     if (!text && !(i === lastUserIndex && images.length)) continue
-    lines.push(`${roleLabel(entry.role)}: ${text}`)
+    const label =
+      entry.role === "tool" && entry.toolCallId ? `Tool (call_id=${entry.toolCallId})` : roleLabel(entry.role)
+    lines.push(`${label}: ${text}`)
   }
   const text = lines.join("\n\n")
   return { text, images, hadHistory: true, promptChars: text.length }

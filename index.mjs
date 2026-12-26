@@ -21,6 +21,7 @@ import {
 import { CopilotError, DEFAULT_SUBSTRATE_TENANT, bundleKey, clean, credsOf, parseBundle } from "./src/creds.mjs"
 import { flattenMessages, resolveImage } from "./src/prompt.mjs"
 import { CHAT_BASE, DEFAULT_MODEL_ID, MODEL_TONES, NPM, modelRows } from "./src/models.mjs"
+import { parseToolCalls, resolveTools, toOpenAIToolCalls } from "./src/tools.mjs"
 
 const ID = "m365-copilot"
 const NAME = "Microsoft 365 Copilot"
@@ -213,7 +214,10 @@ export function createPlugin({
                 )
               }
               const tone = MODEL_TONES[model]
-              const { text, images, promptChars } = flattenMessages(body?.messages)
+              const toolSetup = resolveTools(body?.tools, body?.tool_choice)
+              const { text, images, promptChars } = flattenMessages(body?.messages, {
+                toolInstruction: toolSetup.instruction,
+              })
               const creds = { ...account.creds }
               const signal = request.signal
               if (body?.stream === true) {
@@ -222,10 +226,18 @@ export function createPlugin({
                   promptChars,
                   run: (onDelta) =>
                     executeTurn({ creds, token, images, text, tone, signal, onDelta }),
+                  parseCalls: toolSetup.enabled
+                    ? (answer) => parseToolCalls(answer, toolSetup.names)
+                    : null,
                 })
               }
               const result = await executeTurn({ creds, token, images, text, tone, signal })
-              return Response.json(completionBody(model, result.text, promptChars))
+              const calls = toolSetup.enabled ? parseToolCalls(result.text, toolSetup.names) : null
+              return Response.json(
+                completionBody(model, result.text, promptChars, {
+                  toolCalls: calls ? toOpenAIToolCalls(calls) : null,
+                }),
+              )
             } catch (error) {
               return errorResponse(error)
             }
@@ -269,15 +281,20 @@ function estimateTokens(chars) {
   return Math.max(1, Math.ceil(chars / 4))
 }
 
-function completionBody(model, text, promptChars) {
+function completionBody(model, text, promptChars, { toolCalls = null } = {}) {
   const promptTokens = estimateTokens(promptChars)
-  const completionTokens = estimateTokens(text.length)
+  const hasCalls = Array.isArray(toolCalls) && toolCalls.length > 0
+  const measured = hasCalls ? JSON.stringify(toolCalls).length : text.length
+  const completionTokens = estimateTokens(measured)
+  const message = hasCalls
+    ? { role: "assistant", content: null, tool_calls: toolCalls }
+    : { role: "assistant", content: text }
   return {
     id: `chatcmpl-m365-${Date.now().toString(36)}`,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+    choices: [{ index: 0, message, finish_reason: hasCalls ? "tool_calls" : "stop" }],
     usage: {
       prompt_tokens: promptTokens,
       completion_tokens: completionTokens,
@@ -286,7 +303,7 @@ function completionBody(model, text, promptChars) {
   }
 }
 
-function streamResponse({ model, promptChars, run }) {
+function streamResponse({ model, promptChars, run, parseCalls = null }) {
   const encoder = new TextEncoder()
   return new Response(
     new ReadableStream({
@@ -302,16 +319,45 @@ function streamResponse({ model, promptChars, run }) {
         }
         let started = false
         try {
-          await run((delta) => {
-            if (!delta) return
+          const result = await run((delta) => {
+            if (parseCalls || !delta) return
             if (!started) {
               send(chunkLine(model, { role: "assistant", content: "" }))
               started = true
             }
             send(chunkLine(model, { content: delta }))
           })
-          if (!started) send(chunkLine(model, { role: "assistant", content: "" }))
-          send(chunkLine(model, {}, { finish: "stop" }))
+          if (parseCalls) {
+            // Tool replies must be buffered to decide whether the reply is a
+            // tool call JSON object or ordinary assistant text.
+            const calls = parseCalls(result?.text ?? "")
+            if (calls && calls.length) {
+              const openaiCalls = toOpenAIToolCalls(calls)
+              send(chunkLine(model, { role: "assistant", content: null }))
+              openaiCalls.forEach((call, index) => {
+                send(
+                  chunkLine(model, {
+                    tool_calls: [
+                      {
+                        index,
+                        id: call.id,
+                        type: "function",
+                        function: call.function,
+                      },
+                    ],
+                  }),
+                )
+              })
+              send(chunkLine(model, {}, { finish: "tool_calls" }))
+            } else {
+              send(chunkLine(model, { role: "assistant", content: "" }))
+              if (result?.text) send(chunkLine(model, { content: result.text }))
+              send(chunkLine(model, {}, { finish: "stop" }))
+            }
+          } else {
+            if (!started) send(chunkLine(model, { role: "assistant", content: "" }))
+            send(chunkLine(model, {}, { finish: "stop" }))
+          }
           send("data: [DONE]\n\n")
         } catch (error) {
           send(

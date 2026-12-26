@@ -44,6 +44,11 @@
 - **IAF / transcript mode** — This plugin's translation of an OpenAI message
   list into one Copilot user message, sent in a fresh conversation because the
   OpenAI contract is stateless.
+- **tool call** — ChatHub has no native tool-call frame. The plugin injects
+  OpenAI function schemas into the prompt, parses a model JSON reply
+  `{"name":..., "arguments":...}` (or an array), and returns OpenAI
+  `tool_calls`; prior calls and `role: "tool"` results are folded back into the
+  transcript as `[tool_call ...]` and `Tool (call_id=...): ...`.
 - **OAuth record** — magpie's stored sign-in shape for a token that expires and
   renews: `{type: "oauth", access, refresh, expires}` plus the plugin's `key`
   bundle and `metadata`. `expires` is epoch milliseconds.

@@ -456,6 +456,8 @@ describe("plugin", () => {
       expect(rows[id].api.url).toBe(CHAT_BASE)
       expect(rows[id].modalities.input).toEqual(["text", "image"])
       expect(rows[id].capabilities.attachment).toBe(true)
+      expect(rows[id].tool_call).toBe(true)
+      expect(rows[id].capabilities.toolcall).toBe(true)
       expect(rows[id].limit).toEqual({ context: 200000, output: 8192 })
     }
     expect(rows.quick.reasoning).toBe(false)
@@ -570,6 +572,187 @@ describe("plugin", () => {
     expect(chunks.join("")).toBe("BANANA")
     expect(finished).toBe(true)
     expect(text.trim().endsWith("data: [DONE]")).toBe(true)
+  })
+
+  describe("tool calling", () => {
+    const weatherTool = {
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Get weather for a city",
+        parameters: {
+          type: "object",
+          properties: { city: { type: "string" } },
+          required: ["city"],
+          additionalProperties: false,
+        },
+      },
+    }
+    const docsTool = {
+      type: "function",
+      function: {
+        name: "search_docs",
+        description: "Search documentation",
+        parameters: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+    }
+
+    test("tool schemas are prompt-injected and model JSON becomes OpenAI tool_calls", async () => {
+      const answer = JSON.stringify({ name: "get_weather", arguments: { city: "Taipei" } })
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "Weather in Taipei?" }],
+        tools: [weatherTool],
+      })
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message).toMatchObject({ role: "assistant", content: null })
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      const call = body.choices[0].message.tool_calls[0]
+      expect(call.id).toMatch(/^call_[0-9a-f]{24}$/)
+      expect(call).toMatchObject({ type: "function", function: { name: "get_weather" } })
+      expect(JSON.parse(call.function.arguments)).toEqual({ city: "Taipei" })
+      const prompt = ws.last.chatRequest.message.text
+      expect(prompt).toContain("get_weather")
+      expect(prompt).toContain("Tool-call rules:")
+      expect(prompt).toContain("User: Weather in Taipei?")
+    })
+
+    test("plain assistant text with tools present stays content and finish_reason stop", async () => {
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer: "It is sunny." }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "Just say something." }],
+        tools: [weatherTool],
+      })
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("stop")
+      expect(body.choices[0].message).toEqual({ role: "assistant", content: "It is sunny." })
+      expect(ws.last.chatRequest.message.text).toContain("get_weather")
+    })
+
+    test("tool_choice none omits the tool prompt entirely", async () => {
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer: "No tools." }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "No tools?" }],
+        tools: [weatherTool],
+        tool_choice: "none",
+      })
+      const body = await response.json()
+      expect(body.choices[0].message.content).toBe("No tools.")
+      expect(ws.last.chatRequest.message.text).toBe("No tools?")
+    })
+
+    test("streaming tool calls emit delta.tool_calls and finish_reason tool_calls", async () => {
+      const answer = JSON.stringify({ name: "get_weather", arguments: { city: "Taipei" } })
+      const { plugin, getAuth } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        stream: true,
+        messages: [{ role: "user", content: "Weather in Taipei?" }],
+        tools: [weatherTool],
+      })
+      const text = await response.text()
+      const chunks = []
+      let finish = null
+      for (const line of text.split("\n")) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") continue
+        const obj = JSON.parse(line.slice(6))
+        const choice = obj.choices?.[0]
+        if (choice?.delta?.tool_calls) chunks.push(choice.delta.tool_calls[0])
+        if (choice?.finish_reason) finish = choice.finish_reason
+        expect(choice?.delta?.content ?? null).toBeNull()
+      }
+      expect(finish).toBe("tool_calls")
+      expect(chunks).toHaveLength(1)
+      expect(chunks[0].id).toMatch(/^call_[0-9a-f]{24}$/)
+      expect(chunks[0].function).toEqual({ name: "get_weather", arguments: '{"city":"Taipei"}' })
+      expect(text.trim().endsWith("data: [DONE]")).toBe(true)
+    })
+
+    test("multiple tool calls in one JSON array become indexed tool_calls", async () => {
+      const answer = JSON.stringify([
+        { name: "get_weather", arguments: { city: "Taipei" } },
+        { name: "get_weather", arguments: { city: "Tokyo" } },
+      ])
+      const { plugin, getAuth } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "Weather in Taipei and Tokyo?" }],
+        tools: [weatherTool],
+      })
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(2)
+      expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).city)).toEqual([
+        "Taipei",
+        "Tokyo",
+      ])
+      expect(new Set(body.choices[0].message.tool_calls.map((c) => c.id)).size).toBe(2)
+    })
+
+    test("forced tool_choice selects that tool and the prompt requires it", async () => {
+      const answer = JSON.stringify({ name: "search_docs", arguments: { query: "refund" } })
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "Find refund docs" }],
+        tools: [weatherTool, docsTool],
+        tool_choice: { type: "function", function: { name: "search_docs" } },
+      })
+      const body = await response.json()
+      expect(body.choices[0].message.tool_calls[0].function.name).toBe("search_docs")
+      const prompt = ws.last.chatRequest.message.text
+      expect(prompt).toContain('You must call the tool "search_docs"')
+      expect(prompt).not.toContain("get_weather")
+    })
+
+    test("tool results and prior tool calls are included in the transcript", async () => {
+      const { plugin, getAuth, ws } = makePlugin({ frames: chatFrames({ answer: "Sunny in Taipei." }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [
+          { role: "user", content: "Weather in Taipei?" },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":"Taipei"}' } },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_1", content: '{"temp":22}' },
+        ],
+        tools: [weatherTool],
+      })
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("stop")
+      expect(body.choices[0].message.content).toBe("Sunny in Taipei.")
+      const prompt = ws.last.chatRequest.message.text
+      expect(prompt).toContain('[tool_call id=call_1 name=get_weather arguments={"city":"Taipei"}]')
+      expect(prompt).toContain('Tool (call_id=call_1): {"temp":22}')
+    })
+
+    test("JSON naming an unknown tool stays normal assistant text", async () => {
+      const answer = JSON.stringify({ name: "delete_file", arguments: {} })
+      const { plugin, getAuth } = makePlugin({ frames: chatFrames({ answer }) })
+      const response = await callChat(plugin, getAuth, {
+        model: "quick",
+        messages: [{ role: "user", content: "Delete it" }],
+        tools: [weatherTool],
+      })
+      const body = await response.json()
+      expect(body.choices[0].finish_reason).toBe("stop")
+      expect(body.choices[0].message.content).toBe(answer)
+      expect(body.choices[0].message.tool_calls).toBeUndefined()
+    })
   })
 
   test("auth.refresh rotates the refresh token and returns fields magpie saves", async () => {
