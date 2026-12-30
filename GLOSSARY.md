@@ -4,12 +4,8 @@
   plus optional `cookies` (a jar `name -> {value, domain, path}` of long-lived
   Microsoft login cookies). Stored as the magpie auth `key` (JSON string) and
   metadata. The refresh token rotates on every exchange.
-- **cookie silent SSO** — When a broker refresh fails with an expired-grant
-  error (`AADSTS70000`) and the bundle has cookies, the plugin runs the
-  authorize redirect chain (`prompt=none`, PKCE `S256`, host-matched Cookie
-  headers) to get an authorization code, exchanges it for an OfficeHome refresh
-  token, then exchanges that through the broker. No OTP or browser is needed;
-  cookies are preserved in the rotated bundle.
+- **cookie silent SSO** — Renewing an expired sign-in from the account's stored
+  login cookies, without an OTP or browser.
 - **broker exchange** — The Microsoft token request with `brk_client_id` /
   `brk_redirect_uri` query parameters and `Origin: https://copilot.com`. Using
   the plain SPA request without these parameters and the Origin header fails or

@@ -5,11 +5,6 @@
 // object id, and the substrate tenant id (84df9e7f-… for consumer accounts).
 // The refresh token is rotated by every token exchange, so it is stored in the
 // auth entry's `key` as one JSON bundle and rewritten on each rotation.
-//
-// A bundle may also carry the long-lived login cookie jar (`cookies`: name ->
-// {value, domain, path}) captured from the browser sign-in. When Microsoft
-// rejects the refresh token with an expired-grant error, the plugin falls back
-// to a silent SSO authorize request using those cookies and mints a new token.
 
 export const DEFAULT_SUBSTRATE_TENANT = "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa"
 

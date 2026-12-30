@@ -1,10 +1,5 @@
 // Microsoft consumer Copilot (copilot.com) over pure protocol.
 //
-// Sign-in is a Microsoft account refresh token. Every exchange goes through
-// the broker-compatible token request with the brk_ query parameters and an
-// Origin header. It returns a substrate access token and rotates the refresh
-// token.
-//
 // Chat is the substrate SignalR hub:
 //   wss://substrate.office.com/m365Copilot/Chathub/<objectId>@<tenant>?…
 // handshake {"protocol":"json","version":1} then a stream invocation
@@ -190,8 +185,6 @@ export async function exchangeRefreshToken(refreshToken, { fetchImpl = globalThi
   }
 }
 
-// ---- cookie-jar silent SSO -----------------------------------------------
-
 const base64url = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
 
 function pkcePair() {
@@ -223,10 +216,6 @@ function isRedirect(res) {
   return Boolean(res) && res.status >= 300 && res.status < 400 && Boolean(res.headers?.get?.("location"))
 }
 
-// exchangeViaCookieSession mints fresh Sydney tokens from a stored login cookie
-// jar: an interactive-less authorize redirect chain (`prompt=none`) yields an
-// OfficeHome authorization code, exchanged for an OfficeHome refresh token,
-// which then goes through the normal broker exchange.
 export async function exchangeViaCookieSession(
   { email, cookies },
   { fetchImpl = globalThis.fetch } = {},
