@@ -16,7 +16,7 @@
 // which returns a docId. The chat message then carries message.imageUrl =
 // docId and one messageAnnotations entry per uploaded image.
 
-import { randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { CopilotError, clean } from "./creds.mjs"
 
 export const CLIENT_ID = "4765445b-32c6-49b0-83e6-1d93765276ca"
@@ -24,6 +24,8 @@ export const MSA_TENANT_ID = "9188040d-6c67-4c5b-b112-36a304b66dad"
 export const ORIGIN = "https://copilot.com"
 export const BROKER_REDIRECT = "https://copilot.com/spalanding"
 export const TOKEN_URL = `https://login.microsoftonline.com/${MSA_TENANT_ID}/oauth2/v2.0/token`
+export const AUTHORIZE_URL = `https://login.microsoftonline.com/${MSA_TENANT_ID}/oauth2/v2.0/authorize`
+export const OFFICEHOME_SCOPE = "https://www.office.com/v2/OfficeHome.All openid profile offline_access"
 export const SYDNEY_SCOPE = "https://substrate.office.com/sydney/v2/.default openid profile offline_access"
 export const SUBSTRATE_ORIGIN = "https://substrate.office.com"
 export const UPLOAD_URL = `${SUBSTRATE_ORIGIN}/m365Copilot/UploadFile`
@@ -186,6 +188,134 @@ export async function exchangeRefreshToken(refreshToken, { fetchImpl = globalThi
     refreshToken: clean(json.refresh_token) || refreshToken,
     expiresAt: Date.now() + (Number(json.expires_in) || 3600) * 1000,
   }
+}
+
+// ---- cookie-jar silent SSO -----------------------------------------------
+
+const base64url = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
+
+function pkcePair() {
+  const verifier = base64url(randomBytes(64))
+  const challenge = base64url(createHash("sha256").update(verifier).digest())
+  return { verifier, challenge }
+}
+
+function cookieHeaderFor(url, cookies) {
+  const host = url.hostname
+  const pathname = url.pathname || "/"
+  const parts = []
+  for (const [name, cookie] of Object.entries(cookies || {})) {
+    if (!cookie || typeof cookie !== "object") continue
+    const domain = clean(cookie.domain)
+    if (!domain) continue
+    const hostMatches = domain.startsWith(".")
+      ? host === domain.slice(1) || host.endsWith(domain)
+      : host === domain
+    if (!hostMatches) continue
+    const path = clean(cookie.path) || "/"
+    if (!pathname.startsWith(path)) continue
+    parts.push(`${name}=${clean(cookie.value)}`)
+  }
+  return parts.join("; ")
+}
+
+function isRedirect(res) {
+  return Boolean(res) && res.status >= 300 && res.status < 400 && Boolean(res.headers?.get?.("location"))
+}
+
+// exchangeViaCookieSession mints fresh Sydney tokens from a stored login cookie
+// jar: an interactive-less authorize redirect chain (`prompt=none`) yields an
+// OfficeHome authorization code, exchanged for an OfficeHome refresh token,
+// which then goes through the normal broker exchange.
+export async function exchangeViaCookieSession(
+  { email, cookies },
+  { fetchImpl = globalThis.fetch } = {},
+) {
+  const { verifier, challenge } = pkcePair()
+  const state = randomUUID()
+  const authorize = new URL(AUTHORIZE_URL)
+  authorize.searchParams.set("client_id", CLIENT_ID)
+  authorize.searchParams.set("scope", OFFICEHOME_SCOPE)
+  authorize.searchParams.set("redirect_uri", BROKER_REDIRECT)
+  authorize.searchParams.set("response_type", "code")
+  authorize.searchParams.set("response_mode", "fragment")
+  authorize.searchParams.set("prompt", "none")
+  authorize.searchParams.set("login_hint", clean(email))
+  authorize.searchParams.set("nonce", randomUUID())
+  authorize.searchParams.set("state", state)
+  authorize.searchParams.set("client_info", "1")
+  authorize.searchParams.set("client-request-id", randomUUID())
+  authorize.searchParams.set("x-client-SKU", "msal.js.browser")
+  authorize.searchParams.set("x-client-VER", "5.9.1")
+  authorize.searchParams.set("code_challenge", challenge)
+  authorize.searchParams.set("code_challenge_method", "S256")
+
+  let url = authorize.toString()
+  let code = ""
+  for (let hop = 0; hop < 7; hop++) {
+    const cookie = cookieHeaderFor(new URL(url), cookies)
+    const headers = { "user-agent": USER_AGENT }
+    if (cookie) headers.cookie = cookie
+    const res = await fetchImpl(url, { method: "GET", redirect: "manual", headers })
+    if (!isRedirect(res)) {
+      const body = await res.text().catch(() => "")
+      throw new CopilotError(
+        `Microsoft silent SSO did not redirect (HTTP ${res?.status ?? 0}): ${String(body).slice(0, 200)}`,
+        { status: 401, code: "cookie_sso", signIn: "expired" },
+      )
+    }
+    const next = new URL(res.headers.get("location"), url)
+    if (next.hostname === "copilot.com" && next.pathname === "/spalanding") {
+      const fragment = new URLSearchParams(next.hash.replace(/^#/, ""))
+      code = clean(fragment.get("code"))
+      break
+    }
+    url = next.toString()
+  }
+  if (!code) {
+    throw new CopilotError("Microsoft silent SSO returned no authorization code", {
+      status: 401,
+      code: "cookie_sso",
+      signIn: "expired",
+    })
+  }
+
+  const body = new URLSearchParams({
+    client_id: CLIENT_ID,
+    scope: OFFICEHOME_SCOPE,
+    code,
+    redirect_uri: BROKER_REDIRECT,
+    code_verifier: verifier,
+    grant_type: "authorization_code",
+    client_info: "1",
+  })
+  const tokenRes = await fetchImpl(TOKEN_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      origin: ORIGIN,
+      referer: `${ORIGIN}/`,
+      "user-agent": USER_AGENT,
+    },
+    body,
+  })
+  const tokenText = await tokenRes.text()
+  let tokenJson
+  try {
+    tokenJson = JSON.parse(tokenText)
+  } catch {
+    tokenJson = {}
+  }
+  const officeRefresh = clean(tokenJson.refresh_token)
+  if (!tokenRes.ok || !officeRefresh) {
+    const desc = String(tokenJson.error_description || tokenJson.error || tokenText || "no response").slice(0, 260)
+    throw new CopilotError(`Microsoft cookie SSO token exchange failed (HTTP ${tokenRes.status}): ${desc}`, {
+      status: 401,
+      code: "cookie_sso",
+      signIn: "expired",
+    })
+  }
+  return await exchangeRefreshToken(officeRefresh, { fetchImpl })
 }
 
 // ---- image upload --------------------------------------------------------

@@ -13,12 +13,21 @@
 import { randomUUID } from "node:crypto"
 import {
   exchangeRefreshToken,
+  exchangeViaCookieSession,
   fetchUsage,
   runChat,
   uploadImage,
   usageWindows,
 } from "./src/api.mjs"
-import { CopilotError, DEFAULT_SUBSTRATE_TENANT, bundleKey, clean, credsOf, parseBundle } from "./src/creds.mjs"
+import {
+  CopilotError,
+  DEFAULT_SUBSTRATE_TENANT,
+  bundleKey,
+  clean,
+  credsOf,
+  normalizeCookies,
+  parseBundle,
+} from "./src/creds.mjs"
 import { flattenMessages, resolveImage } from "./src/prompt.mjs"
 import { CHAT_BASE, DEFAULT_MODEL_ID, MODEL_TONES, NPM, modelRows } from "./src/models.mjs"
 import { parseToolReply, resolveTools, toOpenAIToolCalls } from "./src/tools.mjs"
@@ -44,6 +53,21 @@ export function createPlugin({
 } = {}) {
   // magpie owns the OAuth sign-in: auth.refresh renews the token before it
   // is due, and the loader uses the access token that renewal saved.
+  async function exchangeWithCookieFallback(creds) {
+    try {
+      return await exchangeRefreshToken(creds.refresh_token, { fetchImpl })
+    } catch (error) {
+      if (error?.signIn === "expired" && creds.cookies && Object.keys(creds.cookies).length > 0) {
+        try {
+          return await exchangeViaCookieSession({ email: creds.email, cookies: creds.cookies }, { fetchImpl })
+        } catch {
+          throw error
+        }
+      }
+      throw error
+    }
+  }
+
   async function uploadAll({ creds, token, images, conversationId }) {
     const uploaded = []
     for (const image of images) {
@@ -107,7 +131,7 @@ export function createPlugin({
       async refresh(auth) {
         const creds = credsOf(auth)
         if (!creds) return undefined
-        const fresh = await exchangeRefreshToken(creds.refresh_token, { fetchImpl })
+        const fresh = await exchangeWithCookieFallback(creds)
         const rotated = { ...creds, refresh_token: fresh.refreshToken }
         return {
           access: fresh.accessToken,
@@ -131,19 +155,22 @@ export function createPlugin({
             {
               type: "text",
               key: "bundle",
-              message: "Sign-in bundle JSON: {refresh_token, email, object_id, tenant_id}",
+              message:
+                "Sign-in bundle JSON: {refresh_token, email, object_id, tenant_id, cookies?} (optional cookies enable silent SSO fallback)",
             },
           ],
           async authorize(inputs = {}) {
             const raw = typeof inputs === "string" ? inputs : inputs?.bundle ?? inputs?.key ?? inputs
             const parsed = parseBundle(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}))
             const meta = inputs && typeof inputs === "object" ? inputs : {}
+            const cookies = normalizeCookies(parsed.cookies ?? meta.cookies)
             const creds = {
               refresh_token: clean(parsed.refresh_token),
               email: clean(parsed.email || meta.email),
               oid: clean(parsed.object_id || meta.object_id || meta.objectId),
               tenant: clean(parsed.tenant_id || meta.tenant_id) || DEFAULT_SUBSTRATE_TENANT,
             }
+            if (Object.keys(cookies).length > 0) creds.cookies = cookies
             if (!creds.refresh_token || !creds.email || !creds.oid) {
               return {
                 type: "failed",
@@ -151,7 +178,7 @@ export function createPlugin({
               }
             }
             try {
-              const fresh = await exchangeRefreshToken(creds.refresh_token, { fetchImpl })
+              const fresh = await exchangeWithCookieFallback(creds)
               const rotated = { ...creds, refresh_token: fresh.refreshToken }
               try {
                 await fetchUsage({ token: fresh.accessToken, fetchImpl })

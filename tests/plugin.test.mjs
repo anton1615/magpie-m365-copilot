@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { createPlugin, M365CopilotPlugin } from "../index.mjs"
 import {
   buildChatRequest,
   buildChatUrl,
   createAnswerAccumulator,
+  exchangeViaCookieSession,
   resultError,
   runChatRequest,
   usageWindows,
@@ -92,6 +94,12 @@ const BUNDLE = {
   tenant_id: "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa",
 }
 const PNG = "data:image/png;base64,iVBORw0KGgo="
+const COOKIES = {
+  AADSSO: { value: "aad-cookie", domain: ".login.microsoftonline.com", path: "/" },
+  ESTSAUTH: { value: "live-cookie", domain: ".live.com", path: "/" },
+}
+const AUTHORIZE_URL = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/oauth2/v2.0/authorize"
+const TOKEN_URL = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/oauth2/v2.0/token"
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -266,6 +274,147 @@ describe("credentials", () => {
     expect(bundleKey({ refresh_token: "rt", email: "e", oid: "o", tenant: "t" })).toBe(
       JSON.stringify({ refresh_token: "rt", email: "e", object_id: "o", tenant_id: "t" }),
     )
+  })
+})
+
+describe("cookie-jar silent SSO", () => {
+  test("parseBundle normalizes cookie objects and arrays; credsOf and bundleKey carry them", () => {
+    const arrayBundle = {
+      ...BUNDLE,
+      cookies: [
+        { name: "AADSSO", value: "aad-cookie", domain: ".login.microsoftonline.com", path: "/" },
+        { name: "ESTSAUTH", value: "live-cookie", domain: ".live.com", path: "/" },
+      ],
+    }
+    const parsed = parseBundle(JSON.stringify(arrayBundle))
+    expect(parsed.cookies).toEqual(COOKIES)
+    const creds = credsOf({ key: JSON.stringify({ ...BUNDLE, cookies: COOKIES }), metadata: {} })
+    expect(creds.cookies).toEqual(COOKIES)
+    expect(bundleKey(creds)).toBe(JSON.stringify({ ...BUNDLE, cookies: COOKIES }))
+    const metaCookies = credsOf({ key: "rt-raw", metadata: { email: "e@x.test", oid: "oid-1", cookies: COOKIES } })
+    expect(metaCookies.cookies).toEqual(COOKIES)
+    const authCookies = credsOf({ key: "rt-raw", email: "e@x.test", accountId: "oid-1", cookies: COOKIES })
+    expect(authCookies.cookies).toEqual(COOKIES)
+    expect(parseBundle(JSON.stringify(BUNDLE)).cookies).toBeUndefined()
+    expect(bundleKey({ refresh_token: "rt", email: "e", oid: "o", tenant: "t" })).not.toContain("cookies")
+  })
+
+  test("exchangeViaCookieSession walks the SSO redirects with per-host cookies and mints tokens", async () => {
+    const calls = []
+    const fetchImpl = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.href
+      calls.push({ url, init, headers: init.headers || {} })
+      if (url.startsWith(AUTHORIZE_URL)) {
+        return new Response(null, { status: 302, headers: { location: "https://login.live.com/oauth20_authorize.srf?x=1" } })
+      }
+      if (url.startsWith("https://login.live.com/oauth20_authorize.srf")) {
+        return new Response(null, { status: 302, headers: { location: "https://copilot.com/spalanding#code=AUTH-CODE&state=s1" } })
+      }
+      if (url === TOKEN_URL) {
+        return json({ access_token: "office-at", refresh_token: "office-rt", expires_in: 3600 })
+      }
+      if (url.includes("/oauth2/v2.0/token")) {
+        return json({ access_token: "sydney-at", refresh_token: "sydney-rt", expires_in: 3600 })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    const result = await exchangeViaCookieSession({ email: BUNDLE.email, cookies: COOKIES }, { fetchImpl })
+    expect(result).toMatchObject({ accessToken: "sydney-at", refreshToken: "sydney-rt" })
+    expect(result.expiresAt).toBeGreaterThan(Date.now())
+    expect(calls.length).toBe(4)
+
+    const authorize = new URL(calls[0].url)
+    expect(authorize.searchParams.get("client_id")).toBe("4765445b-32c6-49b0-83e6-1d93765276ca")
+    expect(authorize.searchParams.get("redirect_uri")).toBe("https://copilot.com/spalanding")
+    expect(authorize.searchParams.get("response_mode")).toBe("fragment")
+    expect(authorize.searchParams.get("prompt")).toBe("none")
+    expect(authorize.searchParams.get("login_hint")).toBe(BUNDLE.email)
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256")
+    const challenge = authorize.searchParams.get("code_challenge")
+    expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(calls[0].init.redirect).toBe("manual")
+    expect(calls[0].headers.cookie).toBe("AADSSO=aad-cookie")
+    expect(calls[1].headers.cookie).toBe("ESTSAUTH=live-cookie")
+
+    const tokenCall = calls[2]
+    expect(tokenCall.init.method).toBe("POST")
+    const form = new URLSearchParams(String(tokenCall.init.body))
+    expect(form.get("grant_type")).toBe("authorization_code")
+    expect(form.get("code")).toBe("AUTH-CODE")
+    expect(form.get("redirect_uri")).toBe("https://copilot.com/spalanding")
+    expect(form.get("client_id")).toBe("4765445b-32c6-49b0-83e6-1d93765276ca")
+    const verifier = form.get("code_verifier")
+    expect(verifier).toBeTruthy()
+    const expected = createHash("sha256").update(verifier).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
+    expect(challenge).toBe(expected)
+
+    const broker = new URL(calls[3].url)
+    expect(broker.searchParams.get("brk_client_id")).toBe("4765445b-32c6-49b0-83e6-1d93765276ca")
+    expect(new URLSearchParams(String(calls[3].init.body)).get("refresh_token")).toBe("office-rt")
+  })
+
+  test("auth.refresh falls back to cookie SSO when the broker refresh is expired and keeps cookies", async () => {
+    const fetchImpl = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.href
+      const body = init.body ? new URLSearchParams(String(init.body)) : null
+      if (url.startsWith(AUTHORIZE_URL)) {
+        return new Response(null, { status: 302, headers: { location: "https://login.live.com/oauth20_authorize.srf?x=1" } })
+      }
+      if (url.startsWith("https://login.live.com/oauth20_authorize.srf")) {
+        return new Response(null, { status: 302, headers: { location: "https://copilot.com/spalanding#code=AUTH-CODE" } })
+      }
+      if (url === TOKEN_URL && init.method === "POST") {
+        return json({ access_token: "office-at", refresh_token: "office-rt", expires_in: 3600 })
+      }
+      if (url.includes("/oauth2/v2.0/token")) {
+        if (body?.get("refresh_token") === "rt-1") {
+          return json({ error: "invalid_grant", error_description: "AADSTS70000: grant is expired" }, 400)
+        }
+        if (body?.get("refresh_token") === "office-rt") {
+          return json({ access_token: "sydney-at", refresh_token: "sydney-rt", expires_in: 3600 })
+        }
+      }
+      if (url.includes("/UsageStatus")) return json({ meteringInformation: {} })
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    const plugin = createPlugin({ fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
+    const record = oauthRecord({ key: JSON.stringify({ ...BUNDLE, cookies: COOKIES }) })
+    const result = await plugin.auth.refresh(record)
+    expect(result).toMatchObject({
+      access: "sydney-at",
+      refresh: "sydney-rt",
+      accountId: BUNDLE.object_id,
+      metadata: { email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id },
+    })
+    expect(JSON.parse(result.key)).toEqual({ ...BUNDLE, refresh_token: "sydney-rt", cookies: COOKIES })
+  })
+
+  test("auth.refresh rethrows the original expired error when cookie SSO also fails", async () => {
+    const fetchImpl = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.href
+      if (url.includes("/oauth2/v2.0/token")) {
+        return json({ error: "invalid_grant", error_description: "AADSTS70000: refresh token has been revoked" }, 400)
+      }
+      if (url.startsWith(AUTHORIZE_URL)) return new Response("<html>login</html>", { status: 200 })
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    const plugin = createPlugin({ fetchImpl, WebSocketImpl: makeWs(chatFrames()) })
+    const record = oauthRecord({ key: JSON.stringify({ ...BUNDLE, cookies: COOKIES }) })
+    await expect(plugin.auth.refresh(record)).rejects.toMatchObject({
+      status: 401,
+      code: "token_refresh",
+      signIn: "expired",
+    })
+  })
+
+  test("authorize preserves cookies from the input bundle in the returned key", async () => {
+    const { plugin } = makePlugin()
+    const result = await plugin.auth.methods[0].authorize({
+      bundle: JSON.stringify({ ...BUNDLE, cookies: COOKIES }),
+    })
+    expect(result.type).toBe("success")
+    expect(JSON.parse(result.key)).toEqual({ ...BUNDLE, refresh_token: "rt-2", cookies: COOKIES })
+    expect(result.metadata).toEqual({ email: BUNDLE.email, oid: BUNDLE.object_id, tenant: BUNDLE.tenant_id })
   })
 })
 
