@@ -280,6 +280,22 @@ Pin a request to one account:
 Check which account served a request with `magpie usage --csv` or
 `GET /v1/magpie/quotas`.
 
+## Onboarding accounts
+
+The tracked probe tools mint sign-in bundles browserlessly through the Oracle
+outlook pool:
+
+- `probe/copilot_login.py` — single-account login with the OTP read by
+  `probe/sidecar_code.py`; takes a lease JSON from the Oracle outlook pool.
+- `probe/batch_login.py --count N --workers 4` — leases pool mailboxes, logs
+  in, broker-exchanges, and saves `records.jsonl` with login cookies.
+  `--import` merges those records into magpie's `plugin-auth.json` under
+  `flock`.
+
+The probes route through a SOCKS tunnel to memoh-ws, created with
+`ssh -fN -D 127.0.0.1:18081 -M -S /tmp/memoh_socks.sock user@memoh-ws`.
+`M365_PROXY` defaults to `socks5h://127.0.0.1:18081`.
+
 ## Configuration
 
 | Variable | Default | Purpose |

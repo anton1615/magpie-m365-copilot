@@ -11,3 +11,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun test
+      - run: python3 -m unittest discover -s probe -p "test_*.py"

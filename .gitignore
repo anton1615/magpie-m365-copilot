@@ -1,5 +1,6 @@
 node_modules/
-probe/
+probe/*
+!probe/*.py
 __pycache__/
 *.pyc
 *.log
